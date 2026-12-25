@@ -1,0 +1,121 @@
+# Delete Proof
+
+Deleting a customer from a database does not delete the customer. Copies stay behind in Kafka, in old lakehouse files and in the index an AI assistant searches. This tool erases one person from all four places, then reads the raw files on disk to check that they are gone.
+
+Everything runs on your own machine, with made-up people and only open-source software.
+
+> Technical evidence, not legal advice. This does not make anyone compliant with GDPR, DPDP or any other law.
+
+## Result
+
+One erase of one of the 200 made-up customers, run on RUN_DATE from a clean clone:
+
+| | Before | After |
+|---|---|---|
+| **"What did Juniper Dummett contact support about?"** | ANSWER_BEFORE | "I don't know" |
+| Postgres files with their details | PG_BEFORE | 0 |
+| Kafka files | KAFKA_BEFORE | 0 |
+| Iceberg files | ICE_BEFORE | 0 |
+| Qdrant files | QD_BEFORE | 0 |
+
+- 7 tickets were deleted. One ticket from another customer mentioned this person by name; only the name was replaced, with `[redacted]`.
+- It took DURATION, mostly waiting for Kafka to compact its topics.
+- The full report is in [results/erase-example.md](results/erase-example.md). It names nobody: people appear only as a keyed hash.
+
+**Everyone else still gets the same answers.** The assistant has 40 fixed questions. After the erase, EVAL_TEXT. Scores: [before](reports/baseline.json), [after](results/eval-after.json).
+
+**A second tool agrees.** [afterimage](https://github.com/Faridkosarifard/afterimage) 0.1.0 checks Iceberg on its own. It reports `clean` for the erased customer and finds a customer who was not erased.
+
+**Stopping it is safe.** A test stops the erase at 13 different points, reruns it each time, and still ends with the same clean result. I also tried Ctrl-C, killing the container, and running it with the consumer down.
+
+## Why a normal delete is not enough
+
+This is what was still on disk, and what the tool does about it:
+
+| Store | What survives a delete | What clears it |
+|---|---|---|
+| Postgres | dead rows, samples of real values in the planner statistics, the write-ahead log | rewrite the tables and statistics, move to a new log file and let Postgres delete the old one |
+| Kafka | old messages, and the delete marker, which has the customer number as its key | compaction, helped along with harmless updates, because Kafka never compacts the file it is writing to |
+| Iceberg | old snapshots, orphan files, and manifests that list the smallest and largest value of files that are gone | rewrite manifests, expire snapshots, remove orphan files, then make the object store free the space |
+| Qdrant | points are only marked as deleted, and the write log keeps their text | copy the live points to a new collection, switch to it and drop the old one |
+
+Three things I did not expect:
+
+- **Qdrant's own clean-up is not enough.** It rebuilds segments, but the write log keeps the text of deleted points until 32 MB of newer writes replace it.
+- **Postgres can write the person back into a new log.** While a tool like Debezium is connected, Postgres keeps old statistics rows. The next statistics update then copies them into the fresh log. The tool has to do this step twice.
+- **Cleaning Iceberg while something writes to it can break the table.** With no waiting time, "remove orphan files" also removes files that are about to be committed. So the pipeline and the clean-up take turns, using a lock.
+
+## Try it
+
+You need a Mac, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. I only ran this on macOS, on an Apple M5 with 24 GB. The downloads are about 6 GB of images and 10 GB of models.
+
+```sh
+ollama pull qwen3:14b
+ollama pull nomic-embed-text
+make up
+make load
+make check
+make demo
+```
+
+`make check` waits until all 200 customers and 1,000 tickets have arrived everywhere, and ends with `PASS`. `make demo` asks about a customer, erases them and asks again. It ends like this:
+
+```
+complete. Saved reports/erase-cb88e3a3c541.json and .md
+...
+I don't know
+sources: none
+```
+
+Then `make down` stops everything, and `make reset` also deletes the data.
+
+| Command | Does |
+|---|---|
+| `make ask Q="..."` | asks the assistant |
+| `make scan ID=CUST-0018` | shows every file that holds this customer. Changes nothing |
+| `make erase ID=CUST-0018` | the same, plus what an erase would do. Changes nothing |
+| `make erase ID=CUST-0018 CONFIRM=1` | erases them for good |
+| `make eval` | the 40 questions, about 5 minutes. Fails if an erased person is still answered, or if anyone else's answers score differently from the published baseline |
+| `make crosscheck ID=CUST-0018` | asks afterimage |
+| `make test` | the fast tests, without Docker |
+| `make test-live` | hides six people in the stores, one of them in an old snapshot and one in an orphan file, and checks that the scan finds all six |
+| `make test-erase ID=CUST-0018` | the stop-and-rerun test. Erases this customer. About 8 minutes |
+
+## How it works
+
+```
+Postgres -> Debezium -> Kafka -> consumer -+-> Iceberg (history)
+                                           +-> Qdrant  (ticket text) -> assistant
+
+erase: delete in Postgres -> wait for the pipeline -> clean each store -> scan the raw files -> report
+```
+
+The scan does not ask the stores; it reads their files and decodes the formats that hide text (LZ4, Postgres compression, Parquet, Avro, SeaweedFS volumes). It looks for the customer number, name, email and phone. Each place gets one verdict:
+
+- `gone`: read in full, nothing there.
+- `found`: still there.
+- `expires`: the Postgres log. It is never called `gone`, because long values are cut up in it and a miss proves nothing. Postgres deletes it once it has moved on; there is no fixed date.
+- `unknown`: could not be read in full. An erase with an `unknown` is `incomplete`.
+
+After the first delete, no store can say who the person was. So the four values are kept in a private Docker volume until the scan is clean, and then deleted. If you never finish an erase, that file stays.
+
+## Limits
+
+- **Only these four stores.** Not backups, not other log files, not copies someone exported, and not disk blocks that a deleted file used to occupy.
+- **Only exact values.** Nicknames, typos and "the man from ticket 12" are not found.
+- **Plain English letters only.** A name such as Élodie can be stored in several ways, so the tool refuses to erase it instead of missing a copy.
+- **Two customers who share a name, email or phone:** it refuses, because it can't tell whose mention is whose.
+- **It rewrites whole tables** and copies the whole Qdrant collection for every person. That is fine for 1,000 tickets and too slow for a large system, which should erase people in batches. Postgres tables are locked meanwhile.
+- **Iceberg loses its history.** Every old snapshot of the two tables is removed.
+- **The scan is a moment in time.** Data written later can bring the person back.
+- **A new ticket that names the person during the erase** can stop it after 15 minutes. Run it again and it is redacted too.
+- **Laws have exceptions.** Real systems must sometimes keep records, such as invoices. This tool does not know about that.
+- **The passwords and the report key in this repository are for local use only.** With a known key, anyone can guess a hash back to a person. Use your own secret key.
+
+## Versions
+
+Postgres 17.10, Debezium Server 3.8.0, Kafka 4.4.0, PyIceberg 0.12.0, Lakekeeper 0.15.3, SeaweedFS 4.59, Trino 484, Qdrant 1.21.0, Python 3.12, `qwen3:14b` and `nomic-embed-text` on Ollama.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Not affiliated with any of the projects above.

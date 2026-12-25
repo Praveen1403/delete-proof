@@ -1,0 +1,180 @@
+name: delete-proof
+
+# No host ports: everything that needs the stores runs inside this network.
+services:
+  postgres:
+    image: postgres:17.10-alpine
+    command: ["postgres", "-c", "wal_level=logical",
+              # delete old log files instead of renaming them, which would keep their contents
+              "-c", "wal_recycle=off"]
+    environment:
+      POSTGRES_PASSWORD: local-dev-only
+      POSTGRES_DB: support
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      # -h forces TCP, which the temporary init server does not listen on
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d support"]
+      interval: 2s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_COMPRESSION_TYPE: uncompressed
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 5s
+      timeout: 20s
+      retries: 30
+
+  kafka-topics:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for t in support.public.customers support.public.tickets; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic $$t --partitions 1 --replication-factor 1 \
+            --config cleanup.policy=compact --config compression.type=uncompressed \
+            --config segment.ms=60000 --config max.compaction.lag.ms=60000 \
+            --config min.cleanable.dirty.ratio=0.01 --config delete.retention.ms=60000
+        done
+
+  debezium:
+    image: quay.io/debezium/server:3.8.0.Final
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka-topics: {condition: service_completed_successfully}
+    environment:
+      JAVA_OPTS: -Xms128m -Xmx512m
+    volumes:
+      - ./docker/debezium.properties:/debezium/config/application.properties:ro
+      - debeziumdata:/debezium/data
+    restart: on-failure
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    command: >
+      server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0
+      -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+      -master.volumeSizeLimitMB=256 -volume.max=50
+    volumes:
+      - seaweeddata:/data
+      - ./docker/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z seaweedfs 8333"]
+      interval: 2s
+      retries: 30
+
+  catalog-db:
+    image: postgres:17.10-alpine
+    environment:
+      POSTGRES_PASSWORD: local-dev-only
+    volumes:
+      - catalogdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      retries: 30
+
+  lakekeeper-migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["migrate"]
+    environment: &lakekeeper-env
+      LAKEKEEPER__PG_ENCRYPTION_KEY: local-dev-only
+      LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:local-dev-only@catalog-db:5432/postgres
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:local-dev-only@catalog-db:5432/postgres
+    depends_on:
+      catalog-db: {condition: service_healthy}
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["serve"]
+    environment: *lakekeeper-env
+    depends_on:
+      lakekeeper-migrate: {condition: service_completed_successfully}
+      seaweedfs: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    volumes:
+      - qdrantdata:/qdrant/storage
+
+  consumer:
+    build: .
+    image: delete-proof-app
+    command: ["python", "-m", "app.consumer"]
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434
+    volumes:
+      - ./app:/srv/app:ro
+      - ./reports:/srv/reports
+    depends_on:
+      kafka-topics: {condition: service_completed_successfully}
+      lakekeeper: {condition: service_healthy}
+      qdrant: {condition: service_started}
+    restart: on-failure
+
+  # cleans up Iceberg. Started only while `make erase` works, because it needs about 1.5 GB.
+  trino:
+    image: trinodb/trino:484
+    profiles: [tools]
+    volumes:
+      - ./docker/trino:/etc/trino/catalog:ro
+    mem_limit: 2500m
+
+  # reads the stores' raw files, so it needs their volumes. Started only by `make scan`.
+  scan:
+    image: delete-proof-app
+    profiles: [tools]
+    entrypoint: ["python", "-m", "app.scan"]
+    volumes: &scan-volumes
+      - ./app:/srv/app:ro
+      - ./reports:/srv/reports
+      # unfinished erasures. Holds the person's details, so it must never be in reports/.
+      - jobs:/jobs
+      - pgdata:/raw/postgres:ro
+      - kafkadata:/raw/kafka:ro
+      - seaweeddata:/raw/seaweedfs:ro
+      - catalogdata:/raw/catalog:ro
+      - qdrantdata:/raw/qdrant:ro
+
+  erase:
+    image: delete-proof-app
+    profiles: [tools]
+    entrypoint: ["python", "-m", "app.erase"]
+    volumes: *scan-volumes
+
+volumes:
+  pgdata:
+  kafkadata:
+  debeziumdata:
+  seaweeddata:
+  catalogdata:
+  qdrantdata:
+  jobs:

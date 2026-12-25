@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+# Your own runs. The published ones are in results/
+/reports/*
+!/reports/baseline.json
+# Working notes, kept local
+/PLAN.md
+/CLAUDE.md
+/progress.md
