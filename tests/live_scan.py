@@ -1,4 +1,4 @@
-"""Phase 3 "Done when": plant a person in each store, an old snapshot and an orphan file; find all six.
+"""Plant a person in each store, an old snapshot and an orphan file; find all six.
 
 Needs the running stack: `make test-live`. Four of the six are deleted the normal way before the scan.
 """
@@ -16,6 +16,7 @@ from pyarrow.fs import S3FileSystem
 from qdrant_client import models
 
 from app import config, index, lake
+from app.erase import rewrite_postgres
 from app.scan import FIELDS, scan
 
 NAME = "scan_plant"  # not in Debezium's table list, so a plant stays in the one store it was put in
@@ -96,6 +97,8 @@ def main():
     expected = {"postgres": ("postgres", f"table {NAME}"), "kafka": ("kafka", NAME),
                 "qdrant": ("qdrant", "payload_storage"), "iceberg": ("iceberg", "current data"),
                 "old snapshot": ("iceberg", "old snapshot"), "orphan file": ("iceberg", "no table points to it")}
+    with psycopg.connect(config.PG_DSN, autocommit=True) as conn:
+        rewrite_postgres(conn)  # half-overwritten rows from earlier updates are `unknown`, and not what this tests
     try:
         plant_postgres(people["postgres"])
         plant_kafka(people["kafka"])

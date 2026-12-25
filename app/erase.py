@@ -134,13 +134,15 @@ def clean_kafka(conn, terms):
     wait_until(clean, "Kafka still holds the person. New data may name them", seconds=900, pause=15)
 
 
-def clean_postgres(conn):
-    def rewrite():
-        for table in lake.SCHEMAS:
-            conn.execute(f"VACUUM FULL {table}")
-        conn.execute("ANALYZE")  # new samples first, then drop the old ones
-        conn.execute("VACUUM FULL pg_statistic")
+def rewrite_postgres(conn):
+    """New table and statistics files, without dead rows or old samples."""
+    for table in lake.SCHEMAS:
+        conn.execute(f"VACUUM FULL {table}")
+    conn.execute("ANALYZE")  # new samples first, then drop the old ones
+    conn.execute("VACUUM FULL pg_statistic")
 
+
+def clean_postgres(conn):
     def log_dropped():
         nudge(conn)
         conn.execute("CHECKPOINT")
@@ -149,10 +151,10 @@ def clean_postgres(conn):
     # twice: Postgres keeps dead statistics rows until Debezium has moved past them, so the first pass leaves
     # some, and the second copies them into the new log
     for _ in range(2):
-        rewrite()
+        rewrite_postgres(conn)
         end = conn.execute("SELECT pg_switch_wal()").fetchone()[0]
         wait_until(log_dropped, "Debezium still needs the old write-ahead log", pause=5)
-    rewrite()  # the nudges left dead rows
+    rewrite_postgres(conn)  # the nudges left dead rows
     conn.execute("CHECKPOINT")
 
 

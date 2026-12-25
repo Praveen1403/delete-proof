@@ -1,4 +1,4 @@
-"""Phase 5: ask another tool, afterimage, whether a person is still in Iceberg. `make crosscheck ID=...`
+"""Ask another tool, afterimage, whether a person is still in Iceberg. `make crosscheck ID=...`
 
 It compares whole columns, so it cannot see a name inside a ticket's text. Our own scan covers that.
 """

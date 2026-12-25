@@ -1,4 +1,4 @@
-"""Phase 1 "Done when": Postgres and Iceberg counts match and every ticket has a Qdrant chunk."""
+"""Postgres and Iceberg counts match and every ticket has a Qdrant chunk."""
 
 import sys
 import time

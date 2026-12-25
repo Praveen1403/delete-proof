@@ -64,7 +64,7 @@ def main():
     summary = summarize(results)
     print(json.dumps(summary, indent=2))
     baseline = REPORTS / "baseline.json"
-    # never overwrite the baseline: Phase 5 compares against it
+    # never overwrite the baseline: later runs are compared with it
     first = not baseline.exists()
     path = baseline if first else REPORTS / "latest.json"
     path.write_text(json.dumps({"summary": summary, "results": results}, indent=1) + "\n")

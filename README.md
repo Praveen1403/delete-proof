@@ -8,21 +8,21 @@ Everything runs on your own machine, with made-up people and only open-source so
 
 ## Result
 
-One erase of one of the 200 made-up customers, run on RUN_DATE from a clean clone:
+One erase of one of the 200 made-up customers, run on 2026-12-25 from a clean clone:
 
 | | Before | After |
 |---|---|---|
-| **"What did Juniper Dummett contact support about?"** | ANSWER_BEFORE | "I don't know" |
-| Postgres files with their details | PG_BEFORE | 0 |
-| Kafka files | KAFKA_BEFORE | 0 |
-| Iceberg files | ICE_BEFORE | 0 |
-| Qdrant files | QD_BEFORE | 0 |
+| **"What did Juniper Dummett contact support about?"** | names four of their problems, with ticket numbers | "I don't know" |
+| Postgres files with their details | 5, plus the write-ahead log | 0 |
+| Kafka files | 2 | 0 |
+| Iceberg files | 3 | 0 |
+| Qdrant files | 4 | 0 |
 
 - 7 tickets were deleted. One ticket from another customer mentioned this person by name; only the name was replaced, with `[redacted]`.
-- It took DURATION, mostly waiting for Kafka to compact its topics.
+- It took 3 minutes, mostly waiting for Kafka to compact its topics.
 - The full report is in [results/erase-example.md](results/erase-example.md). It names nobody: people appear only as a keyed hash.
 
-**Everyone else still gets the same answers.** The assistant has 40 fixed questions. After the erase, EVAL_TEXT. Scores: [before](reports/baseline.json), [after](results/eval-after.json).
+**Everyone else still gets the same answers.** The assistant has 40 fixed questions. After the erase, the one about this customer gets "I don't know", and the other 39 score exactly as before. (Two of those got "I don't know" from the start: searching by customer number works badly.) Scores: [before](reports/baseline.json), [after](results/eval-after.json).
 
 **A second tool agrees.** [afterimage](https://github.com/Faridkosarifard/afterimage) 0.1.0 checks Iceberg on its own. It reports `clean` for the erased customer and finds a customer who was not erased.
 
@@ -47,7 +47,7 @@ Three things I did not expect:
 
 ## Try it
 
-You need a Mac, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. I only ran this on macOS, on an Apple M5 with 24 GB. The downloads are about 6 GB of images and 10 GB of models.
+You need a Mac, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. I only ran this on macOS, on an Apple M5 with 24 GB. The images take about 8 GB on disk, the models 10 GB.
 
 ```sh
 ollama pull qwen3:14b
@@ -95,7 +95,7 @@ The scan does not ask the stores; it reads their files and decodes the formats t
 - `gone`: read in full, nothing there.
 - `found`: still there.
 - `expires`: the Postgres log. It is never called `gone`, because long values are cut up in it and a miss proves nothing. Postgres deletes it once it has moved on; there is no fixed date.
-- `unknown`: could not be read in full. An erase with an `unknown` is `incomplete`.
+- `unknown`: could not be read in full. An erase with an `unknown` is `incomplete`. In `make scan` it is normal once rows have been updated: Postgres leaves half-overwritten bytes behind, and an erase rewrites those files first.
 
 After the first delete, no store can say who the person was. So the four values are kept in a private Docker volume until the scan is clean, and then deleted. If you never finish an erase, that file stays.
 

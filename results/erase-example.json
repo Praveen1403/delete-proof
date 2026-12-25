@@ -1,0 +1,250 @@
+{
+ "status": "complete",
+ "started": "2026-12-25T09:30:36+00:00",
+ "finished": "2026-12-25T09:33:43+00:00",
+ "identifiers": {
+  "id": "cb88e3a3c541f845c95ddeecacc161949cbc33d9b1a063600de6cbeb899bd175",
+  "full_name": "9e0ea46294946331fb843fd45603649cc8871a8ecc391af84a55a764a14d5b2e",
+  "email": "23a1fbde77f833ec269352ccd88ec40876b160679f58e4e17c9656a17848122b",
+  "phone": "aac875ed0a80da473ef2a0a59435691c05009f71cefaddd8683405c53a57955c"
+ },
+ "tickets_deleted": 7,
+ "tickets_redacted": 1,
+ "before": [
+  {
+   "store": "postgres",
+   "location": "postgres/base/16384/16385",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "table customers"
+  },
+  {
+   "store": "postgres",
+   "location": "postgres/base/16384/16390",
+   "verdict": "found",
+   "identifiers": [
+    "id"
+   ],
+   "note": ""
+  },
+  {
+   "store": "postgres",
+   "location": "postgres/base/16384/16392",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "table tickets"
+  },
+  {
+   "store": "postgres",
+   "location": "postgres/base/16384/2619",
+   "verdict": "found",
+   "identifiers": [
+    "id"
+   ],
+   "note": "table pg_statistic"
+  },
+  {
+   "store": "postgres",
+   "location": "postgres/base/16384/2840",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "table long values of pg_statistic"
+  },
+  {
+   "store": "postgres",
+   "location": "postgres/pg_wal/000000010000000000000001",
+   "verdict": "expires",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "write-ahead log: deleted once Postgres and Debezium have moved past it. No fixed date"
+  },
+  {
+   "store": "postgres",
+   "location": "1278 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "kafka",
+   "location": "kafka/support.public.customers-0/00000000000000000000.log",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": ""
+  },
+  {
+   "store": "kafka",
+   "location": "kafka/support.public.tickets-0/00000000000000000000.log",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": ""
+  },
+  {
+   "store": "kafka",
+   "location": "271 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "iceberg",
+   "location": "seaweedfs/lake_1.dat:/buckets/lake/01a2ac89-2574-7632-add0-536aeacb0197/data/00000-0-b45cef75-a5ec-4c2d-9b5a-116e1bdba7d0.parquet",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "current data"
+  },
+  {
+   "store": "iceberg",
+   "location": "seaweedfs/lake_5.dat:/buckets/lake/01a2ac89-258e-7112-ab4f-69cae2e1acef/data/00000-0-05e4326a-7a68-44d1-b1db-9bba9530385b.parquet",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": "current data"
+  },
+  {
+   "store": "iceberg",
+   "location": "seaweedfs/lake_5.dat:/buckets/lake/01a2ac89-258e-7112-ab4f-69cae2e1acef/data/00000-0-5d74ab40-66e5-4803-a260-9799b822c471.parquet",
+   "verdict": "found",
+   "identifiers": [
+    "full_name",
+    "id"
+   ],
+   "note": "current data"
+  },
+  {
+   "store": "iceberg",
+   "location": "1476 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "qdrant/collections/tickets-303913b8/0/segments/4d33fb05-868f-4296-831e-80c6b22eed66/payload_storage/page_0.dat",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "qdrant/collections/tickets-303913b8/0/segments/c4554f37-4753-4076-a6e2-80ce0af1aa3f/payload_storage/page_0.dat",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "qdrant/collections/tickets-303913b8/0/segments/f3359eb5-1cf2-46c3-a74f-937030345d2d/payload_storage/page_0.dat",
+   "verdict": "found",
+   "identifiers": [
+    "full_name",
+    "id"
+   ],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "qdrant/collections/tickets-303913b8/0/wal/open-1",
+   "verdict": "found",
+   "identifiers": [
+    "email",
+    "full_name",
+    "id",
+    "phone"
+   ],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "170 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  }
+ ],
+ "after": [
+  {
+   "store": "postgres",
+   "location": "postgres/pg_wal/000000010000000000000003",
+   "verdict": "expires",
+   "identifiers": [],
+   "note": "write-ahead log: deleted once Postgres and Debezium have moved past it. No fixed date"
+  },
+  {
+   "store": "postgres",
+   "location": "1324 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "kafka",
+   "location": "295 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "iceberg",
+   "location": "1492 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  },
+  {
+   "store": "qdrant",
+   "location": "174 other locations",
+   "verdict": "gone",
+   "identifiers": [],
+   "note": ""
+  }
+ ]
+}

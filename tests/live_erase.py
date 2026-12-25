@@ -1,4 +1,4 @@
-"""Phase 4 "Done when": stop an erase at every step, rerun it, and end with a clean scan each time.
+"""Stop an erase at every step, rerun it, and end with a clean scan each time.
 
 Needs the running stack: `make test-erase`. Erases one real (fake) customer, so `make eval` scores change after it.
 """
