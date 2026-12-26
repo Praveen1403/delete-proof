@@ -131,6 +131,7 @@ services:
     command: ["python", "-m", "app.consumer"]
     environment:
       OLLAMA_HOST: http://host.docker.internal:11434
+    extra_hosts: ["host.docker.internal:host-gateway"]  # Docker Desktop has this name already, Linux does not
     volumes:
       - ./app:/srv/app:ro
       - ./reports:/srv/reports

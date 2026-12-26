@@ -47,7 +47,24 @@ Three things I did not expect:
 
 ## Try it
 
-You need a Mac, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. I only ran this on macOS, on an Apple M5 with 24 GB. The images take about 8 GB on disk, the models 10 GB.
+You need macOS or Linux, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. The images take about 8 GB on disk, the models 10 GB. I ran it on macOS (Apple M5), and on Ubuntu 24.04 (ARM) in a container with its own Docker Engine, not on an x86 computer. In the Ubuntu run, the containers used the Ollama on the Mac.
+
+On Linux with Docker Engine, Ollama must also listen on Docker's own address, or the containers can't reach it. Find the address, usually `172.17.0.1`:
+
+```sh
+docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+Run `sudo systemctl edit ollama.service`, add these lines with your address, then run `sudo systemctl restart ollama`:
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=172.17.0.1:11434"
+```
+
+The `ollama` command needs the same address: `export OLLAMA_HOST=172.17.0.1:11434`. Don't use `0.0.0.0`: it opens Ollama to your whole network. A firewall on your computer may also need to let the containers in.
+
+On Windows, use [WSL 2](https://learn.microsoft.com/windows/wsl/install) and clone the project inside it, not under `/mnt/c`. I have not tested that.
 
 ```sh
 ollama pull qwen3:14b
