@@ -14,6 +14,8 @@ from pathlib import Path
 
 import psycopg
 from confluent_kafka import Consumer, TopicPartition
+from pyiceberg.expressions import EqualTo
+from qdrant_client import models
 
 from app import config, index, lake
 from app.scan import FIELDS, STORES, keyed_hash, scan, scan_store, search_terms, searchable
@@ -41,15 +43,20 @@ def find_person(conn, customer_id):
     return dict(zip(FIELDS, found)) if found else None
 
 
+def pattern(value):
+    """For Python and Postgres: the words of a value, with any space or line break between them."""
+    return r"[\s\u00a0]+".join(map(re.escape, value.split()))
+
+
 def refusal(conn, person):
     """Why this person cannot be erased safely, or None."""
     bad = [f for f in FIELDS if not searchable(person[f])]
     if bad:
         return f"cannot search for this value: {', '.join(bad)}"
-    terms = [person[f].lower() for f in FIELDS]
+    terms = [pattern(person[f]) for f in FIELDS]
     shared = conn.execute(f"""
         SELECT count(*) FROM customers, unnest(%s::text[]) term
-        WHERE id <> %s AND strpos(lower(concat_ws(E'\\n', {', '.join(FIELDS)})), term) > 0""",
+        WHERE id <> %s AND concat_ws(E'\\x01', {', '.join(FIELDS)}) ~* term""",
                           [terms, person["id"]]).fetchone()[0]
     if shared:
         return "another customer's details contain one of these identifiers, so their data would be damaged"
@@ -58,15 +65,15 @@ def refusal(conn, person):
 def redact(text, person):
     # longest first, in case one identifier contains another
     terms = sorted((person[f] for f in FIELDS), key=len, reverse=True)
-    return re.sub("|".join(map(re.escape, terms)), REDACTED, text, flags=re.IGNORECASE)
+    return re.sub("|".join(map(pattern, terms)), REDACTED, text, flags=re.IGNORECASE)
 
 
-def mentions(conn, person):
+def mentions(conn, person, lock=""):
     """Other people's tickets that contain one of the identifiers."""
-    return conn.execute("""
+    return conn.execute(f"""
         SELECT id, subject, body FROM tickets WHERE customer_id <> %s AND EXISTS (
-            SELECT 1 FROM unnest(%s::text[]) term WHERE strpos(lower(subject || E'\\n' || body), term) > 0)""",
-                        [person["id"], [person[f].lower() for f in FIELDS]]).fetchall()
+            SELECT 1 FROM unnest(%s::text[]) term WHERE subject ~* term OR body ~* term) {lock}""",
+                        [person["id"], [pattern(person[f]) for f in FIELDS]]).fetchall()
 
 
 # --- delete ---
@@ -77,7 +84,7 @@ def delete(conn, job, save):
     with conn.transaction():
         # blocks new tickets for this customer until the delete is done
         conn.execute("SELECT 1 FROM customers WHERE id = %s FOR UPDATE", [person["id"]])
-        others = mentions(conn, person)
+        others = mentions(conn, person, "FOR UPDATE")  # or an edit made meanwhile would be lost
         for ticket, subject, body in others:
             conn.execute("UPDATE tickets SET subject = %s, body = %s WHERE id = %s",
                          [redact(subject, person), redact(body, person), ticket])
@@ -170,6 +177,16 @@ def trino(sql):
         request = result["nextUri"]
 
 
+def forget(person):
+    """Normally there is nothing left to do. But if the consumer was down for long, Kafka may have dropped the
+    delete before it was applied, and no new one will come."""
+    tables, person_id = lake.tables(), person["id"]
+    tables["customers"].delete(EqualTo("id", person_id))
+    tables["tickets"].delete(EqualTo("customer_id", person_id))
+    index.client().delete(config.COLLECTION, models.FilterSelector(filter=models.Filter(must=[
+        models.FieldCondition(key="customer_id", match=models.MatchValue(value=person_id))])), wait=True)
+
+
 def clean_iceberg(conn):
     for table in lake.SCHEMAS:
         for step in ("optimize_manifests",  # manifests keep the min and max values of files already removed
@@ -193,6 +210,7 @@ def clean_up(conn, person):
         # the consumer takes the same lock: removing orphan files while it writes would delete its new files
         conn.execute("SELECT pg_advisory_lock(%s)", [config.WRITE_LOCK])
         try:
+            forget(person)
             for clean in (clean_iceberg, clean_qdrant, clean_postgres):
                 log(clean.__name__.replace("_", " "))
                 clean(conn)
@@ -202,17 +220,21 @@ def clean_up(conn, person):
         rows = scan(person)["rows"]
         if is_clean(rows):
             break
-        left = {f"{r['store']}: {r['note'] or r['verdict']}" for r in rows if r["verdict"] in ("found", "unknown")}
+        left = {f"{r['store']}: {r['note'] or r['verdict']}" for r in rows if not is_clean_row(r)}
         log(f"not clean yet ({'; '.join(sorted(left))})")
     return rows
 
 
 # --- report ---
 
+def is_clean_row(r):
+    """A log that expires may stay, but only if the person was not seen in it."""
+    return r["verdict"] == "gone" or r["verdict"] == "expires" and not r["identifiers"]
+
+
 def is_clean(rows):
-    """Clean means that every store was read and none holds the person, except in a log that expires."""
-    return ({r["store"] for r in rows} >= set(STORES)
-            and all(r["verdict"] in ("gone", "expires") for r in rows))
+    """Clean means that every store was read and none holds the person."""
+    return {r["store"] for r in rows} >= set(STORES) and all(map(is_clean_row, rows))
 
 
 def markdown(report):

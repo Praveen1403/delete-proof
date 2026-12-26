@@ -1,6 +1,7 @@
 import json
 
-from app.consumer import collapse
+from app import index
+from app.consumer import UNCHANGED, collapse, fill
 from app.generate import generate
 from app.index import split
 
@@ -33,3 +34,49 @@ def test_collapse_keeps_last_change_and_treats_tombstone_as_delete():
 
     changes = collapse([message(1, "c"), message(1, "d"), message(2), message(3, "r")])
     assert changes == {"customers": {}, "tickets": {1: None, 2: None, 3: {"id": 3}}}
+
+
+def test_a_long_text_that_debezium_left_out_is_read_from_postgres():
+    class Postgres:
+        def execute(self, sql, args):
+            self.found = {1: (1, "CUST-0001", "s", "the real text")}.get(args[0])
+            return self
+
+        def fetchone(self):
+            return self.found
+
+    def ticket(i, body):
+        return {"id": i, "customer_id": "CUST-0001", "subject": "s", "body": body}
+
+    changes = {"customers": {}, "tickets": {1: ticket(1, UNCHANGED), 2: ticket(2, UNCHANGED), 3: ticket(3, "new"), 4: None}}
+    fill(Postgres(), changes)
+    # 2 has been deleted since: its delete event is on the way
+    assert changes["tickets"] == {1: ticket(1, "the real text"), 2: None, 3: ticket(3, "new"), 4: None}
+
+
+def test_a_short_qdrant_copy_is_never_switched_to():
+    class Count:
+        def __init__(self, count):
+            self.count = count
+
+    class Qdrant:
+        switched = False
+        create_collection = create_payload_index = upsert = lambda *a, **k: None
+
+        def scroll(self, *a, **k):
+            return [], None
+
+        def count(self, name):
+            return Count(5 if name == "tickets" else 4)
+
+        def update_collection_aliases(self, _):
+            self.switched = True
+
+    qdrant = Qdrant()
+    try:
+        index.rebuild(qdrant)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("no error")
+    assert not qdrant.switched

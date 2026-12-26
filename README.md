@@ -22,7 +22,7 @@ One erase of one of the 200 made-up customers, run on 2026-12-25 from a clean cl
 - It took 3 minutes, mostly waiting for Kafka to compact its topics.
 - The full report is in [results/erase-example.md](results/erase-example.md). It names nobody: people appear only as a keyed hash.
 
-**Everyone else still gets the same answers.** The assistant has 40 fixed questions. After the erase, the one about this customer gets "I don't know", and the other 39 score exactly as before. (Two of those got "I don't know" from the start: searching by customer number works badly.) Scores: [before](reports/baseline.json), [after](results/eval-after.json).
+**Everyone else's questions still score the same.** The assistant has 40 fixed questions. After the erase, the one about this customer gets "I don't know", and the other 39 score exactly as before. (Two of those got "I don't know" from the start: searching by customer number works badly.) Scores: [before](reports/baseline.json), [after](results/eval-after.json).
 
 **A second tool agrees.** [afterimage](https://github.com/Faridkosarifard/afterimage) 0.1.0 checks Iceberg on its own. It reports `clean` for the erased customer and finds a customer who was not erased.
 
@@ -75,11 +75,11 @@ Then `make down` stops everything, and `make reset` also deletes the data.
 | `make scan ID=CUST-0018` | shows every file that holds this customer. Changes nothing |
 | `make erase ID=CUST-0018` | the same, plus what an erase would do. Changes nothing |
 | `make erase ID=CUST-0018 CONFIRM=1` | erases them for good |
-| `make eval` | the 40 questions, about 5 minutes. Fails if an erased person is still answered, or if anyone else's answers score differently from the published baseline |
+| `make eval` | the 40 questions, about 5 minutes. Fails if an erased person is still answered, or if anyone else's answers score differently from the published baseline. Only 20 of the 200 customers have a question about them; CUST-0018 has none |
 | `make crosscheck ID=CUST-0018` | asks afterimage |
 | `make test` | the fast tests, without Docker |
 | `make test-live` | hides six people in the stores, one of them in an old snapshot and one in an orphan file, and checks that the scan finds all six |
-| `make test-erase ID=CUST-0018` | the stop-and-rerun test. Erases this customer. About 8 minutes |
+| `make test-erase ID=CUST-0018` | the stop-and-rerun test, with a very long ticket, a name cut by a line break, and a delete that the pipeline lost. Erases this customer. About 8 minutes |
 
 ## How it works
 
@@ -92,9 +92,9 @@ erase: delete in Postgres -> wait for the pipeline -> clean each store -> scan t
 
 The scan does not ask the stores; it reads their files and decodes the formats that hide text (LZ4, Postgres compression, Parquet, Avro, SeaweedFS volumes). It looks for the customer number, name, email and phone. Each place gets one verdict:
 
-- `gone`: read in full, nothing there.
+- `gone`: read, nothing there. Long compressed texts are decoded for the Postgres tables of this project, not for other tables you add outside its `public` schema.
 - `found`: still there.
-- `expires`: the Postgres log. It is never called `gone`, because long values are cut up in it and a miss proves nothing. Postgres deletes it once it has moved on; there is no fixed date.
+- `expires`: the Postgres log. It is never called `gone`, because long values are cut up in it and a miss proves nothing. Postgres deletes it once it has moved on; there is no fixed date. If the person is seen in it, the erase is not complete.
 - `unknown`: could not be read in full. An erase with an `unknown` is `incomplete`. In `make scan` it is normal once rows have been updated: Postgres leaves half-overwritten bytes behind, and an erase rewrites those files first.
 
 After the first delete, no store can say who the person was. So the four values are kept in a private Docker volume until the scan is clean, and then deleted. If you never finish an erase, that file stays.
@@ -102,7 +102,8 @@ After the first delete, no store can say who the person was. So the four values 
 ## Limits
 
 - **Only these four stores.** Not backups, not other log files, not copies someone exported, and not disk blocks that a deleted file used to occupy.
-- **Only exact values.** Nicknames, typos and "the man from ticket 12" are not found.
+- **Only exact values,** in any case, with any spaces or line breaks between the words. Nicknames, typos and "the man from ticket 12" are not found.
+- **It also matches inside longer words.** Erasing "Dan Reed" turns "Jordan Reedson" in someone's ticket into "Jor[redacted]son".
 - **Plain English letters only.** A name such as Élodie can be stored in several ways, so the tool refuses to erase it instead of missing a copy.
 - **Two customers who share a name, email or phone:** it refuses, because it can't tell whose mention is whose.
 - **It rewrites whole tables** and copies the whole Qdrant collection for every person. That is fine for 1,000 tickets and too slow for a large system, which should erase people in batches. Postgres tables are locked meanwhile.

@@ -8,6 +8,9 @@ import gzip
 import hashlib
 import hmac
 import json
+import os
+import re
+import stat
 import struct
 import sys
 import time
@@ -22,15 +25,25 @@ UNREADABLE = (ValueError, IndexError, struct.error)
 FIELDS = ("id", "full_name", "email", "phone")
 
 
+# between two words of a name: spaces, line breaks (also as JSON writes them) or a no-break space
+GAP = rb"(?:\s|\\[nrt]|\xc2\xa0|\\u00a0)+"
+
+
+def count(data, term):
+    words = term.split()
+    return data.count(term) if len(words) == 1 else len(re.findall(GAP.join(map(re.escape, words)), data))
+
+
 def hits(data, terms):
     """Which identifiers appear in `data`, ignoring case, and how often."""
     data = data.lower()
-    return {f: n for f, t in terms.items() if (n := data.count(t))}
+    return {f: n for f, t in terms.items() if (n := count(data, t))}
 
 
 def searchable(value):
     """Other values can be stored in more than one way (É or é, \\" in JSON), so a miss would prove nothing."""
-    return bool(value) and len(value) > 3 and value.isascii() and value.isprintable() and not set('"\\') & set(value)
+    return (bool(value) and len(value) > 3 and value.isascii() and value.isprintable()
+            and not set('"\\') & set(value) and value == " ".join(value.split()))
 
 
 def search_terms(person):
@@ -68,8 +81,12 @@ class Store:
 
 
 def files(*parts):
-    root = ROOT.joinpath(*parts)
-    found = [f for f in sorted(root.rglob("*")) if f.is_file()]
+    """Every file, or an error: a file renamed meanwhile or a folder that will not open must not count as clean."""
+    def fail(error):
+        raise error
+
+    everything = [Path(folder, name) for folder, _, names in os.walk(ROOT.joinpath(*parts), onerror=fail) for name in names]
+    found = [f for f in sorted(everything) if stat.S_ISREG(f.stat().st_mode)]
     if not found:
         raise RuntimeError("no files to read")
     return [(str(f.relative_to(ROOT)), f) for f in found]

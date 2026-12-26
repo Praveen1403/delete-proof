@@ -243,7 +243,7 @@ def lake_file(content):
         if content[:4] == b"PAR1":
             rows = pq.read_table(io.BytesIO(content)).to_pylist()
             # the raw bytes are included because the footer holds min and max values
-            return "parquet", content + "\n".join(str(v) for r in rows for v in r.values()).encode()
+            return "parquet", content + "\0".join(str(v) for r in rows for v in r.values()).encode()
         if content[:4] == b"Obj\x01":
             return "avro", b"\n".join(avro_blocks(content))
         content.decode()

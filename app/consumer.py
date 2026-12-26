@@ -10,6 +10,10 @@ from pyiceberg.expressions import In
 from app import config, index, lake
 
 
+# what Debezium sends instead of a long text that an update did not touch
+UNCHANGED = "__debezium_unavailable_value"
+
+
 def collapse(messages):
     """Reduce (table, key, value) messages to {table: {id: row or None}}; the last one wins."""
     changes = {name: {} for name in config.TOPICS.values()}
@@ -19,6 +23,15 @@ def collapse(messages):
         row = None if event is None or event["op"] == "d" else event["after"]
         changes[table][json.loads(key)["id"]] = row
     return changes
+
+
+def fill(conn, changes):
+    """Read texts that Debezium left out from Postgres. A newer version there is fine: its own event follows."""
+    for name, rows in changes.items():
+        for key, row in rows.items():
+            if row and UNCHANGED in row.values():
+                now = conn.execute(f"SELECT {', '.join(row)} FROM {name} WHERE id = %s", [key]).fetchone()
+                rows[key] = dict(zip(row, now)) if now else None
 
 
 def write(tables, qdrant, changes):
@@ -53,7 +66,11 @@ def main():
                 raise KafkaException(m.error())
         with psycopg.connect(config.PG_DSN, autocommit=True) as conn:
             conn.execute("SELECT pg_advisory_lock(%s)", [config.WRITE_LOCK])  # closing the connection releases it
-            write(tables, qdrant, collapse((config.TOPICS[m.topic()], m.key(), m.value()) for m in messages))
+            changes = collapse((config.TOPICS[m.topic()], m.key(), m.value()) for m in messages)
+            fill(conn, changes)
+            for table in tables.values():
+                table.refresh()  # an erase may have removed the files we knew
+            write(tables, qdrant, changes)
         consumer.commit(asynchronous=False)
         print(f"applied {len(messages)} messages")
 

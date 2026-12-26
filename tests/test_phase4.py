@@ -14,8 +14,13 @@ def test_redact_removes_every_identifier_in_any_case():
     assert erase.redact(text, PERSON) == "[redacted] ([redacted]), [redacted], [redacted]. Juniper called."
 
 
+def test_redact_a_name_across_a_line_break():
+    assert erase.redact("Ask Juniper\nExemplar or JUNIPER \u00a0 Exemplar.", PERSON) == "Ask [redacted] or [redacted]."
+
+
 def test_values_a_raw_scan_could_miss_are_unknown():
-    for value in ("Élodie Exemplar", 'Juniper "June" Exemplar', "back\\slash", "tab\there", "", None, "Al"):
+    for value in ("Élodie Exemplar", 'Juniper "June" Exemplar', "back\\slash", "tab\there", "", None, "Al",
+                  "Juniper Exemplar ", " Juniper", "Juniper  Exemplar"):
         assert not scan.searchable(value)
     assert scan.searchable("Mary O'Fakewell")
 
@@ -30,6 +35,38 @@ def test_clean_needs_every_store():
     assert not erase.is_clean(rows[1:])
     assert not erase.is_clean(rows + [row("kafka", "found")])
     assert not erase.is_clean(rows + [row("qdrant", "unknown")])
+    # still readable in the Postgres log: not erased yet
+    assert not erase.is_clean(rows + [scan.row("postgres", "somewhere", "expires", ["email"])])
+
+
+def test_clean_up_waits_locks_and_removes_the_person_directly(monkeypatch):
+    done = []
+
+    class Conn:
+        def execute(self, sql, args=()):
+            done.append(sql.split("(")[0].removeprefix("SELECT "))
+
+    monkeypatch.setattr(erase, "log", lambda text: None)
+    for name in ("clean_kafka", "wait_for_pipeline", "forget", "clean_iceberg", "clean_qdrant", "clean_postgres"):
+        monkeypatch.setattr(erase, name, lambda *a, name=name: done.append(name))
+    monkeypatch.setattr(erase, "scan", lambda person: {"rows": [row(s, "gone") for s in scan.STORES]})
+    erase.clean_up(Conn(), PERSON)
+    assert done == ["clean_kafka", "wait_for_pipeline", "pg_advisory_lock", "forget", "clean_iceberg", "clean_qdrant",
+                    "clean_postgres", "pg_advisory_unlock"]
+
+
+def test_no_nudge_while_the_consumer_is_behind(monkeypatch):
+    done, lags = [], iter([5, 0, 0])
+
+    class Conn:
+        execute = lambda self, *a: self
+        fetchone = lambda self: (True,)
+
+    monkeypatch.setattr(erase, "lag", lambda: done.append("lag") or next(lags))
+    monkeypatch.setattr(erase, "nudge", lambda conn: done.append("nudge"))
+    monkeypatch.setattr(erase.time, "sleep", lambda s: None)
+    erase.wait_for_pipeline(Conn())
+    assert done == ["lag", "lag", "nudge", "lag"]
 
 
 def test_a_file_that_vanishes_restarts_the_store(monkeypatch):

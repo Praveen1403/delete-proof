@@ -76,6 +76,118 @@ def test_compressed_kafka_batch_is_rejected():
         formats.kafka_check(bytes(batch))
 
 
+def test_a_name_is_found_however_its_words_are_spaced():
+    terms = {"full_name": b"juniper exemplar"}
+    for text in (b"Juniper Exemplar", b"Juniper\nExemplar", b"juniper  EXEMPLAR", b'{"body": "Juniper\\nExemplar"}',
+                 b"Juniper\\r\\nExemplar", "Juniper\u00a0Exemplar".encode()):
+        assert scan.hits(text, terms) == {"full_name": 1}, text
+    assert not scan.hits(b"JuniperExemplar, Juniper and Exemplar", terms)
+
+
+@pytest.fixture
+def raw(tmp_path, monkeypatch):
+    """Writes files where the scan looks for them."""
+    monkeypatch.setattr(scan, "ROOT", tmp_path)
+
+    def write(name, content):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(content)
+    return write
+
+
+TERMS = {"full_name": NAME.lower()}
+
+
+def verdicts(rows):
+    return {r["location"]: r["verdict"] for r in rows if r["verdict"] != "gone"}
+
+
+def test_qdrant_payloads_are_decoded(raw):
+    text = b'{"text": "Juniper Juniper Juniper Juniper ' + b"x" * 300 + b'"}'
+    raw("qdrant/a/payload_storage/page_0.dat", struct.pack("<I", len(text)) + pa.Codec("lz4_raw").compress(text, asbytes=True))
+    raw("qdrant/other", b"nothing")
+    terms = {"full_name": b"juniper juniper juniper juniper"}
+    assert not scan.hits((scan.ROOT / "qdrant/a/payload_storage/page_0.dat").read_bytes(), terms)
+    assert verdicts(scan.scan_qdrant(terms)) == {"qdrant/a/payload_storage/page_0.dat": "found"}
+
+
+def test_iceberg_files_inside_a_volume_are_searched(raw, monkeypatch):
+    monkeypatch.setattr(scan.lake, "all_tables", lambda: [])
+    buffer = io.BytesIO()
+    pq.write_table(pa.table({"n": ["Juniper " * 40]}), buffer, compression="zstd", write_statistics=False, store_schema=False)
+    terms = {"full_name": b"juniper juniper juniper juniper"}
+    assert not scan.hits(buffer.getvalue(), terms)
+    raw("seaweedfs/1.dat", b"\3" + b"\0" * 7 + needle(buffer.getvalue()) + needle(b"\xff\xfe\x00"))
+    raw("catalog/x", b"nothing")
+    assert sorted(verdicts(scan.scan_iceberg(terms)).values()) == ["found", "unknown"]
+
+
+def test_a_compressed_kafka_log_is_unknown(raw):
+    batch = bytearray(61)
+    struct.pack_into(">i", batch, 8, 49)
+    batch[16], batch[22] = 2, 4
+    raw("kafka/t-0/0.log", bytes(batch))
+    assert verdicts(scan.scan_kafka(TERMS)) == {"kafka/t-0/0.log": "unknown"}
+
+
+def pg_page(*rows, free=b""):
+    """One 8 kB table page: header, item list, free space, rows from the end."""
+    items, body, end = b"", b"", 8192
+    for r in rows:
+        end -= len(r)
+        items += struct.pack("<I", end | 1 << 15 | len(r) << 17)
+        body = r + body
+    lower = 24 + len(items)
+    return (b"\0" * 12 + struct.pack("<HH", lower, end) + b"\0" * 8 + items + free).ljust(end, b"\0") + body
+
+
+def test_postgres_long_values_and_old_bytes(raw, monkeypatch):
+    class Database:
+        rows = [("tickets", "base/1/10", "base/1/11")]
+        execute = lambda self, sql: self
+        fetchall = lambda self: self.rows
+        __enter__ = lambda self: self
+        __exit__ = lambda *a: None
+
+    monkeypatch.setattr(scan.psycopg, "connect", lambda *a, **k: Database())
+    # decoded: "Juniper Juniper ". The raw bytes hold the word only once
+    value = struct.pack("<I", 16) + b"\x00Juniper " + b"\x01" + bytes([5, 8])
+    long = b"\0" * 22 + b"\x18\0" + struct.pack("<II", 1, 0) + bytes([(len(value) + 1) << 1 | 1]) + value
+    raw("postgres/base/1/11", pg_page(long))
+    raw("postgres/base/1/10", pg_page(b"row"))
+    terms = {"full_name": b"juniper juniper"}
+    assert verdicts(scan.scan_postgres(terms)) == {"postgres/base/1/11": "found"}
+    raw("postgres/base/1/10", pg_page(b"row", free=b"old"))
+    assert verdicts(scan.scan_postgres(terms))["postgres/base/1/10"] == "unknown"
+
+
+def test_a_file_renamed_while_listing_is_not_skipped(raw, monkeypatch):
+    raw("kafka/a.log", NAME)
+    raw("kafka/b", b"nothing")
+    real, renamed = scan.Path.stat, []
+
+    def stat(path, **kw):  # Kafka renames the file between the listing and the first look at it
+        if path.name == "a.log" and not renamed:
+            renamed.append(path.rename(path.with_name("a.log.deleted")))
+        return real(path, **kw)
+
+    monkeypatch.setattr(scan.Path, "stat", stat)
+    with pytest.raises(FileNotFoundError):
+        scan.files("kafka")
+    assert [name for name, _ in scan.files("kafka")] == ["kafka/a.log.deleted", "kafka/b"]
+
+
+def test_a_folder_that_cannot_be_opened_is_an_error(raw):
+    raw("kafka/shut/a.log", NAME)
+    raw("kafka/b", b"nothing")
+    (scan.ROOT / "kafka/shut").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            scan.files("kafka")
+    finally:
+        (scan.ROOT / "kafka/shut").chmod(0o700)
+
+
 def test_failures_are_unknown_and_never_name_the_person(monkeypatch):
     def broken(terms):
         raise RuntimeError(NAME.decode())
