@@ -1,12 +1,16 @@
 # Delete Proof
 
-Deleting a customer from a database does not delete the customer. Copies stay behind in Kafka, in old lakehouse files and in the index an AI assistant searches. This tool erases one person from all four places, then reads the raw files on disk to check that they are gone.
+[![Tests](https://github.com/Praveen1403/delete-proof/actions/workflows/test.yml/badge.svg)](https://github.com/Praveen1403/delete-proof/actions/workflows/test.yml)
+
+**Erase one person from Postgres, Kafka, Iceberg and Qdrant, then read the raw files on disk to check that they are gone.**
+
+Deleting a customer from a database does not delete the customer. Copies stay behind in Kafka, in old lakehouse files and in the index an AI assistant searches. This tool cleans up all four places and writes a report of what it found.
 
 Everything runs on your own machine, with made-up people and only open-source software.
 
 > Technical evidence, not legal advice. This does not make anyone compliant with GDPR, DPDP or any other law.
 
-## Result
+## Results
 
 One erase of one of the 200 made-up customers, run on 2026-12-25 from a clean clone:
 
@@ -26,7 +30,7 @@ One erase of one of the 200 made-up customers, run on 2026-12-25 from a clean cl
 
 **A second tool agrees.** [afterimage](https://github.com/Faridkosarifard/afterimage) 0.1.0 checks Iceberg on its own. It reports `clean` for the erased customer and finds a customer who was not erased.
 
-**Stopping it is safe.** A test stops the erase at 13 different points, reruns it each time, and still ends with the same clean result. I also tried Ctrl-C, killing the container, and running it with the consumer down.
+**Stopping it is safe.** A test stops the erase at 13 different points, reruns it each time, and still ends with the same clean result. Ctrl-C, a killed container and a stopped consumer were also tried by hand.
 
 ## Why a normal delete is not enough
 
@@ -39,32 +43,28 @@ This is what was still on disk, and what the tool does about it:
 | Iceberg | old snapshots, orphan files, and manifests that list the smallest and largest value of files that are gone | rewrite manifests, expire snapshots, remove orphan files, then make the object store free the space |
 | Qdrant | points are only marked as deleted, and the write log keeps their text | copy the live points to a new collection, switch to it and drop the old one |
 
-Three things I did not expect:
+Three unexpected findings:
 
 - **Qdrant's own clean-up is not enough.** It rebuilds segments, but the write log keeps the text of deleted points until 32 MB of newer writes replace it.
 - **Postgres can write the person back into a new log.** While a tool like Debezium is connected, Postgres keeps old statistics rows. The next statistics update then copies them into the fresh log. The tool has to do this step twice.
 - **Cleaning Iceberg while something writes to it can break the table.** With no waiting time, "remove orphan files" also removes files that are about to be committed. So the pipeline and the clean-up take turns, using a lock.
 
-## Try it
+## Requirements
 
-You need macOS or Linux, Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. The images take about 8 GB on disk, the models 10 GB. I ran it on macOS (Apple M5), and on Ubuntu 24.04 (ARM) in a container with its own Docker Engine, not on an x86 computer. In the Ubuntu run, the containers used the Ollama on the Mac.
+- Docker with 8 GB of memory. The images take about 8 GB on disk
+- [Ollama](https://ollama.com). The two models take about 10 GB on disk
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- `make`
 
-On Linux with Docker Engine, Ollama must also listen on Docker's own address, or the containers can't reach it. Find the address, usually `172.17.0.1`:
+| System | Status |
+|---|---|
+| macOS | Developed and tested here (Apple M5, 24 GB) |
+| Linux | Tested on Ubuntu 24.04 (ARM), in a container with its own Docker Engine, but with Ollama running on the Mac. On x86, only the fast tests run (on every push). Needs [one Ollama setting](#ollama-on-linux) |
+| Windows | Not tested. Use [WSL 2](https://learn.microsoft.com/windows/wsl/install) and clone the project into its own file system, not under `/mnt/c` |
 
-```sh
-docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'
-```
+## Quick start
 
-Run `sudo systemctl edit ollama.service`, add these lines with your address, then run `sudo systemctl restart ollama`:
-
-```ini
-[Service]
-Environment="OLLAMA_HOST=172.17.0.1:11434"
-```
-
-The `ollama` command needs the same address: `export OLLAMA_HOST=172.17.0.1:11434`. Don't use `0.0.0.0`: it opens Ollama to your whole network. A firewall on your computer may also need to let the containers in.
-
-On Windows, use [WSL 2](https://learn.microsoft.com/windows/wsl/install) and clone the project inside it, not under `/mnt/c`. I have not tested that.
+On Linux, first change [one Ollama setting](#ollama-on-linux). Run every command from the project folder.
 
 ```sh
 ollama pull qwen3:14b
@@ -97,6 +97,25 @@ Then `make down` stops everything, and `make reset` also deletes the data.
 | `make test` | the fast tests, without Docker |
 | `make test-live` | hides six people in the stores, one of them in an old snapshot and one in an orphan file, and checks that the scan finds all six |
 | `make test-erase ID=CUST-0018` | the stop-and-rerun test, with a very long ticket, a name cut by a line break, and a delete that the pipeline lost. Erases this customer. About 8 minutes |
+
+### Ollama on Linux
+
+With Docker Engine on Linux, Ollama must listen on Docker's own address, or the containers can't reach it. These steps follow the Ollama documentation but have not been tried on a Linux computer.
+
+Find the address, usually `172.17.0.1`:
+
+```sh
+docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+Run `sudo systemctl edit ollama.service`, add these lines with your address, then run `sudo systemctl restart ollama`:
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=172.17.0.1:11434"
+```
+
+The `ollama` command needs the same address: `export OLLAMA_HOST=172.17.0.1:11434`. Don't use `0.0.0.0`: it opens Ollama to your whole network. A firewall on your computer may also need to let the containers in.
 
 ## How it works
 
